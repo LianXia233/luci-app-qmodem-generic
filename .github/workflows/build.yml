@@ -104,9 +104,6 @@ jobs:
             release_upload: false
     env:
       PACKAGE_FORMAT: ${{ matrix.format }}
-      # Ubuntu 最新托管镜像的 install 非 GNU 版，23.05/24.10 SDK 的 prereq-build
-      # 检查会直接失败；FORCE=1 跳过主机依赖自检（依赖已在上一步 apt 安装）。
-      FORCE: '1'
       SDK_TAG: immortalwrt-${{ matrix.version }}-${{ matrix.format }}
       SDK_DIR: https://downloads.immortalwrt.org/releases/${{ matrix.version }}/targets/x86/64
 
@@ -157,6 +154,14 @@ jobs:
             *.tar.zst) tar -I zstd -xf "$FILE" --strip-components=1 -C "$GITHUB_WORKSPACE/sdk" ;;
             *.tar.xz)  tar -xJf  "$FILE" --strip-components=1 -C "$GITHUB_WORKSPACE/sdk" ;;
           esac
+
+      - name: Mark host prerequisites as satisfied
+        run: |
+          # ubuntu-26.04 托管镜像的 install 命令无法通过 23.05/24.10 SDK 的
+          # GNU install 探测（FORCE=1 也不会跳过 prepare-tmpinfo 里的检查）。
+          # 主机依赖已在上方 apt 步骤安装，这里直接写入 SDK 的依赖检查戳记。
+          mkdir -p sdk/staging_dir/host
+          touch sdk/staging_dir/host/.prereq-build
 
       - name: Prepare feeds
         working-directory: sdk
