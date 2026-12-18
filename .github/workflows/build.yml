@@ -142,9 +142,40 @@ jobs:
 
       - name: Download & Verify SDK
         if: steps.cache-sdk.outputs.cache-hit != 'true'
+        env:
+          SDK_FILE: ${{ steps.sdk-info.outputs.file }}
+          SDK_SHA: ${{ steps.sdk-info.outputs.hash }}
         run: |
-          curl -fSL --retry 3 "$SDK_DIR/${{ steps.sdk-info.outputs.file }}" -o "${{ steps.sdk-info.outputs.file }}"
-          grep " \*\?${{ steps.sdk-info.outputs.file }}\$" sha256sums | sha256sum -c -
+          set -euo pipefail
+          rel="${SDK_DIR#https://downloads.immortalwrt.org/}"
+          # 官方源在部分 GitHub 托管 runner 上速度极慢甚至卡死：逐个镜像尝试，
+          # 低速/超时自动切换，下载后立即按 sha256sums 校验。
+          urls=(
+            "$SDK_DIR/$SDK_FILE"
+            "https://mirrors.ustc.edu.cn/immortalwrt/$rel/$SDK_FILE"
+            "https://mirror.nju.edu.cn/immortalwrt/$rel/$SDK_FILE"
+            "$SDK_DIR/$SDK_FILE"
+          )
+          ok=0
+          for url in "${urls[@]}"; do
+            echo "Downloading $url"
+            if curl -fSL --connect-timeout 15 --max-time 900 \
+                 --speed-limit 51200 --speed-time 30 \
+                 --retry 1 --retry-delay 3 --retry-all-errors \
+                 "$url" -o "$SDK_FILE.part"; then
+              if echo "$SDK_SHA  $SDK_FILE.part" | sha256sum -c -; then
+                mv "$SDK_FILE.part" "$SDK_FILE"
+                ok=1
+                break
+              fi
+              echo "::warning::校验失败，尝试下一个镜像: $url"
+            fi
+            rm -f "$SDK_FILE.part"
+          done
+          if [ "$ok" != 1 ]; then
+            echo "::error::所有镜像均下载失败"
+            exit 1
+          fi
 
       - name: Extract SDK
         run: |
