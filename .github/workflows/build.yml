@@ -96,8 +96,10 @@ jobs:
         include:
           - format: apk
             version: '25.12.1'
+            release_upload: true
           - format: ipk
             version: '24.10.4'
+            release_upload: true
           # 老版本 jq 1.6 / 旧 LuCI 兼容性构建校验（仅编译，不参与发布上传）
           - format: ipk
             version: '23.05.7'
@@ -244,7 +246,7 @@ jobs:
           fi
 
       - name: Build offline iStore installer
-        if: matrix.release_upload != false
+        if: matrix.release_upload
         run: |
           set -euo pipefail
           main_pkg=$(find output -maxdepth 1 -name "${PKG_DIR}*.${PACKAGE_FORMAT}" -print -quit)
@@ -252,7 +254,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         id: packages
-        if: matrix.release_upload != false
+        if: matrix.release_upload
         with:
           name: qmodem-generic-${{ matrix.format }}
           path: |
@@ -263,7 +265,7 @@ jobs:
           retention-days: 30
 
       - name: Show package download
-        if: matrix.release_upload != false
+        if: matrix.release_upload
         env:
           ARTIFACT_URL: ${{ steps.packages.outputs.artifact-url }}
         run: |
