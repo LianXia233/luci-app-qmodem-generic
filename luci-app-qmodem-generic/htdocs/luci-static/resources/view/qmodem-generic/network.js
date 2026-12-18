@@ -275,7 +275,9 @@ function svgNode(xmlString) {
 }
 
 return view.extend({
-	POLL_INTERVAL: 8000,
+	/* 邻区扫描（get_neighborcell）已移出轮询：每 8s 一次的 AT 邻区扫描会持续占用
+	 * 模组 AT 口；现在只在用户点击「扫描邻区」时执行，并复用 45s 内的快照。 */
+	POLL_INTERVAL: 12000,
 
 	load: function() {
 		var self = this;
@@ -287,6 +289,7 @@ return view.extend({
 
 	collect: function(ctx) {
 		var errors = [];
+		var self = this;
 		var section = ctx.section;
 
 		if (!section)
@@ -296,7 +299,6 @@ return view.extend({
 			guard(controls.getMode(section), '网络/拨号模式', errors),
 			guard(controls.getNetworkPrefer(section), '网络优选', errors),
 			guard(controls.getLockBand(section), '锁频段', errors),
-			guard(controls.getNeighborCell(section), '邻区信息', errors),
 			guard(controls.getCurrentBand(section), '当前频段', errors),
 			guard(controls.getCurrentBandCapabilities(section), '当前频段能力', errors),
 			guard(controls.getCellInfo(section), '小区信息', errors),
@@ -310,14 +312,16 @@ return view.extend({
 				mode: r[0],
 				prefer: r[1],
 				lockband: r[2],
-				neighbor: r[3],
-				currentBand: r[4],
-				currentBandCapabilities: r[5],
-				cell: r[6],
-				disabled: r[7],
-				atCfg: r[8],
-				base: r[9],
-				sim: r[10],
+				currentBand: r[3],
+				currentBandCapabilities: r[4],
+				cell: r[5],
+				disabled: r[6],
+				atCfg: r[7],
+				base: r[8],
+				sim: r[9],
+				/* 邻区只取 45s 内的手动扫描快照，避免轮询触发重度 AT 扫描 */
+				neighbor: (self.cellScanSnapshot && self.cellScanSnapshot.section === section &&
+					Date.now() < self.cellScanSnapshot.expires) ? self.cellScanSnapshot.raw : null,
 				errors: errors
 			};
 		});

@@ -127,7 +127,7 @@ function svgNode(xmlString) {
 function smsAvatar(isSent, sizeClass) {
 	var img = E('img', {
 		'class': 'mt5700-sms-avatar ' + (sizeClass || 'mt5700-sms-avatar-md'),
-		'src': isSent ? '/luci-static/resources/qmodem-generic/avatar-sent.png' : '/luci-static/resources/qmodem-generic/avatar-recv.png',
+		'src': isSent ? '/luci-static/resources/qmodem-generic/avatar-sent.webp' : '/luci-static/resources/qmodem-generic/avatar-recv.webp',
 		'alt': isSent ? '我' : '对方'
 	});
 	return img;
@@ -196,11 +196,6 @@ return view.extend({
 	settingsModal: function(messages) {
 		var self = this;
 		var database = this.smsSource === 'database';
-		var tdtech = controls.supportsTdTechAt(this.section);
-		var smsc = E('input', { 'class': 'cbi-input-text', 'placeholder': '--' });
-		var ims = E('select', { 'class': 'cbi-input-select' }, [ E('option', { 'value': '1' }, _('Enabled')), E('option', { 'value': '0' }, _('Disabled')) ]);
-		var legacyStorage = E('select', { 'class': 'cbi-input-select' }, [ E('option', { 'value': 'SM' }, _('SIM card')), E('option', { 'value': 'ME' }, _('Module storage')) ]);
-		var current = { ims: '', smsc: '', storage: '' };
 
 		var modeSelect = controls.select([
 			[ 'direct', _('直接模式（AT 直接收发）') ],
@@ -211,15 +206,17 @@ return view.extend({
 		var autoDeleteBox = E('input', { 'type': 'checkbox', 'class': 'cbi-input-checkbox' });
 		var forwardBox = E('input', { 'type': 'checkbox', 'class': 'cbi-input-checkbox' });
 		var countryInput = E('input', { 'class': 'cbi-input-text', 'placeholder': '+86', 'style': 'width:120px' });
-		var serviceStateLine = E('div', { 'class': 'mt-control-note', 'style': 'display:none' });
-		var mem1 = E('select', { 'class': 'cbi-input-select' }, [ E('option', { 'value': 'SM' }, _('SIM card')), E('option', { 'value': 'ME' }, _('Module storage')) ]);
-		var mem2 = mem1.cloneNode(true);
-		var mem3 = mem1.cloneNode(true);
-		var storageUsage = E('span', { 'style': 'font-size:11px;color:var(--mt5700-text-secondary)' }, '--');
+		var serviceStateLine = E('div', { 'class': 'mt-control-note' }, _('正在读取短信服务配置…'));
 
-		function memRow(label, sel) {
-			return E('div', { 'class': 'mt-sms-settings-row', 'style': 'display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--mt5700-border-subtle);' }, [ E('label', {}, label), sel ]);
+		function storageSelect() {
+			return E('select', { 'class': 'cbi-input-select' }, [
+				E('option', { 'value': 'SM' }, _('SIM 卡 (SM)')),
+				E('option', { 'value': 'ME' }, _('模组存储 (ME)'))
+			]);
 		}
+		var mem1 = storageSelect(), mem2 = storageSelect(), mem3 = storageSelect();
+		var storageUsage = E('span', { 'style': 'font-size:11px;color:var(--mt5700-text-secondary)' }, '--');
+		var storageNote = E('div', { 'class': 'mt-control-note' }, _('正在读取存储占用…'));
 
 		var serviceSection = E('div', {}, [
 			E('h4', { 'style': 'margin:14px 0 6px;font-size:13px;color:var(--mt5700-accent);font-weight:750;' }, _('后台短信服务 (qmodem_smsd)')),
@@ -230,12 +227,15 @@ return view.extend({
 			E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;padding:8px 0;' }, [ E('label', {}, _('转发短信')), forwardBox ]),
 			E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;padding:8px 0;' }, [ E('label', {}, _('默认国家代码')), countryInput ]),
 			database ? E('div', { 'class': 'right', 'style': 'margin:8px 0' }, [
-				E('button', { 'type': 'button', 'class': 'btn cbi-button-apply', 'click': function() {
-					controls.refreshSmsInbox(self.section, 'database').then(function() {
-						controls.notify(null, E('p', {}, _('短信同步完成。')));
-					}).catch(function(err) {
-						controls.notify(null, E('p', {}, (err && err.message) || String(err)), 'danger');
-					});
+				E('button', { 'type': 'button', 'class': 'btn cbi-button-apply', 'click': function(ev) {
+					var btn = ev.currentTarget;
+					btn.disabled = true;
+					controls.refreshSmsInbox(self.section, 'database').then(function(result) {
+						var imported = result && result.imported != null ? _('，导入 %s 条').format(result.imported) : '';
+						controls.notify(null, E('p', {}, _('短信同步完成') + imported + '。'));
+					}, function(err) {
+						controls.notify(null, E('p', {}, _('同步失败：') + ((err && err.message) || String(err))), 'danger');
+					}).then(function() { btn.disabled = false; });
 				} }, _('立即同步数据库'))
 			]) : null
 		]);
@@ -243,24 +243,150 @@ return view.extend({
 		var storageSection = E('div', {}, [
 			E('h4', { 'style': 'margin:14px 0 6px;font-size:13px;color:var(--mt5700-accent);font-weight:750;' }, _('存储位置 (CPMS)')),
 			E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;padding:8px 0;' }, [ E('label', {}, _('存储占用')), storageUsage ]),
-			memRow(_('读取存储 (mem1)'), mem1),
-			memRow(_('写入存储 (mem2)'), mem2),
-			memRow(_('接收存储 (mem3)'), mem3)
+			storageNote,
+			E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;padding:8px 0;' }, [ E('label', {}, _('读取存储 (mem1)')), mem1 ]),
+			E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;padding:8px 0;' }, [ E('label', {}, _('写入存储 (mem2)')), mem2 ]),
+			E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;padding:8px 0;' }, [ E('label', {}, _('接收存储 (mem3)')), mem3 ])
 		]);
+
+		var state = { service: null, storage: null, config: null, saving: false };
+
+		function storageLabel(base, cell) {
+			return (cell && cell.total > 0) ? base + ' (' + cell.used + '/' + cell.total + ')' : base;
+		}
+		function applyStorage(storage) {
+			state.storage = storage || null;
+			if (!storage) {
+				storageUsage.textContent = '--';
+				storageNote.textContent = _('当前无法读取 CPMS 存储占用（模组忙或不支持 AT+CPMS）。');
+				[ mem1, mem2, mem3 ].forEach(function(sel) { sel.disabled = true; });
+				return;
+			}
+			[ mem1, mem2, mem3 ].forEach(function(sel, i) {
+				var value = i === 0 ? storage.mem1 : (i === 1 ? storage.mem2 : storage.mem3);
+				if (value === 'SM' || value === 'ME') sel.value = value;
+				sel.disabled = false;
+				var smOpt = sel.querySelector('option[value="SM"]');
+				var meOpt = sel.querySelector('option[value="ME"]');
+				if (smOpt) smOpt.textContent = storageLabel(_('SIM 卡 (SM)'), storage.SM);
+				if (meOpt) meOpt.textContent = storageLabel(_('模组存储 (ME)'), storage.ME);
+			});
+			storageUsage.textContent = _('SM %s/%s · ME %s/%s').format(
+				storage.SM ? storage.SM.used : 0, storage.SM ? storage.SM.total : 0,
+				storage.ME ? storage.ME.used : 0, storage.ME ? storage.ME.total : 0);
+			storageNote.textContent = '';
+		}
+
+		function formatSyncTime(ts) {
+			if (!ts) return _('从未同步');
+			var d = new Date(Number(ts) * 1000);
+			if (isNaN(d.getTime())) return _('从未同步');
+			return '%s-%s-%s %s:%s'.format(d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'),
+				String(d.getDate()).padStart(2, '0'), String(d.getHours()).padStart(2, '0'), String(d.getMinutes()).padStart(2, '0'));
+		}
+
+		function applyServiceInfo(info) {
+			var status = info.status, sync = info.sync, config = info.config;
+			state.config = config || null;
+			var parts = [];
+			if (status) {
+				parts.push(_('服务就绪') + (status.api_version != null ? ' · API v' + status.api_version : ''));
+				if (status.database) parts.push(status.database);
+			} else {
+				parts.push(_('未检测到 qmodem_smsd 服务'));
+			}
+			if (sync) {
+				var syncText = _('上次同步 ') + formatSyncTime(sync.last_sync_at);
+				if (sync.imported != null) syncText += _('（导入 %s 条）').format(sync.imported);
+				if (sync.status === 'error' && sync.error) syncText += _('，失败：') + sync.error;
+				parts.push(syncText);
+			}
+			serviceStateLine.textContent = parts.join(' · ');
+
+			if (!config) {
+				serviceStateLine.textContent += _('；服务不可用，配置项已禁用。');
+				[ modeSelect, pollInput, autoDeleteBox, forwardBox, countryInput ].forEach(function(el) { el.disabled = true; });
+				return;
+			}
+			[ modeSelect, pollInput, autoDeleteBox, forwardBox, countryInput ].forEach(function(el) { el.disabled = false; });
+			modeSelect.value = config.mode || 'database_poll';
+			pollInput.value = config.poll_interval != null ? config.poll_interval : 300;
+			autoDeleteBox.checked = !!config.auto_delete;
+			forwardBox.checked = !!config.forwarding;
+			countryInput.value = config.country_code || '';
+		}
+
+		controls.getSmsServiceStatus().then(function(status) {
+			return Promise.all([
+				controls.getSmsServiceConfig(self.section).catch(function() { return null; }),
+				controls.getSmsSyncStatus()
+			]).then(function(r) {
+				applyServiceInfo({ status: status, config: r[0], sync: r[1] });
+				if (!r[0]) {
+					[ mem1, mem2, mem3 ].forEach(function(sel) { sel.disabled = true; });
+					storageNote.textContent = _('短信服务不可用，无法读取或修改存储位置。');
+				}
+			});
+		});
+		controls.getSmsStorageService(self.section).then(applyStorage, function(err) {
+			applyStorage(null);
+			storageNote.textContent = _('读取存储失败：') + ((err && err.message) || String(err));
+		});
+
+		var saveBtn = E('button', {
+			'type': 'button', 'class': 'btn cbi-button-apply',
+			'click': function() {
+				if (state.saving) return;
+				var config = state.config;
+				if (!config) {
+					controls.notify(null, E('p', {}, _('短信服务不可用，无法保存配置。')), 'danger');
+					return;
+				}
+				var interval = Number(pollInput.value);
+				if (!isFinite(interval) || interval < 60 || interval > 3600) {
+					controls.notify(null, E('p', {}, _('轮询间隔需在 60–3600 秒之间。')), 'warning');
+					return;
+				}
+				var storageChanged = state.storage && (mem1.value !== state.storage.mem1 ||
+					mem2.value !== state.storage.mem2 || mem3.value !== state.storage.mem3);
+				state.saving = true;
+				saveBtn.disabled = true;
+				var notes = [];
+				controls.configureSmsService(self.section, {
+					mode: modeSelect.value,
+					pollInterval: interval,
+					forwarding: forwardBox.checked,
+					autoDelete: autoDeleteBox.checked,
+					countryCode: countryInput.value.trim()
+				}).then(function(res) {
+					notes.push(res && res.status === 'pending' ? _('服务配置已保存，等待模组应用。') : _('服务配置已保存。'));
+					if (!storageChanged) return null;
+					return controls.setSmsStorageService(self.section, mem1.value, mem2.value, mem3.value).then(function(sres) {
+						var st = sres && sres.status;
+						if (st === 'pending_use_ubus' || st === 'ready_degraded')
+							notes.push(_('存储位置已保存，模组侧应用待确认。'));
+						else
+							notes.push(_('存储位置已保存。'));
+					});
+				}).then(function() {
+					ui.hideModal();
+					controls.notify(null, E('p', {}, notes.join(' ')), 'info');
+					return controls.refreshPage(self.section);
+				}, function(err) {
+					controls.notify(null, E('p', {}, _('保存失败：') + ((err && err.message) || String(err))), 'danger');
+				}).then(function() {
+					state.saving = false;
+					saveBtn.disabled = false;
+				});
+			}
+		}, _('保存'));
 
 		ui.showModal(_('短信配置与存储设置'), [
 			serviceSection,
 			storageSection,
 			E('div', { 'class': 'right', 'style': 'margin-top:18px;' }, [
 				E('button', { 'type': 'button', 'class': 'btn', 'click': ui.hideModal }, _('关闭')), ' ',
-				E('button', {
-					'type': 'button', 'class': 'btn cbi-button-apply',
-					'click': function() {
-						ui.hideModal();
-						controls.saveSmsCountryCode(self.section, countryInput.value.trim()).catch(function() {});
-						controls.notify(null, E('p', {}, _('设置已更新。')));
-					}
-				}, _('保存'))
+				saveBtn
 			])
 		]);
 	},

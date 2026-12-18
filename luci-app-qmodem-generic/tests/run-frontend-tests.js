@@ -1144,6 +1144,35 @@ function testRender(rt) {
 	}, Promise.resolve());
 }
 
+async function testUpstreamAlignment() {
+	console.log('\n[4h] 对齐 FUjr/QModem 接口载荷：流量清零计划平铺字段 / 短信国家码独立下发');
+	var rt = makeRuntime(), controls = loadControls(rt);
+
+	rt.setSmsApi(function(method, p) {
+		if (method === 'configure')
+			return { status: 'success', mode: 'database_poll', country_code: p.country_code || '' };
+		return {};
+	});
+	await controls.saveSmsCountryCode('6_2', ' +86 ');
+	var c = rt.calls[rt.calls.length - 1];
+	assertEq('国家码保存直连 qmodem.sms.configure', c.object + '/' + c.method, 'qmodem.sms/configure');
+	assertEq('国家码保存只下发 modem_id + country_code', JSON.stringify(c.params), JSON.stringify({ modem_id: '6_2', country_code: '+86' }));
+
+	rt.resetCalls();
+	await controls.setTrafficResetSchedule('6_2', { enabled: true, reset_type: 'daily', hour: 3, day: 15 });
+	c = rt.calls[rt.calls.length - 1];
+	assertEq('清零计划直连 qmodem.set_traffic_reset_schedule', c.object + '/' + c.method, 'qmodem/set_traffic_reset_schedule');
+	assertEq('清零计划参数为上游平铺字段', JSON.stringify(c.params),
+		JSON.stringify({ config_section: '6_2', enabled: true, reset_type: 'daily', hour: 3, day: 15 }));
+	ok('清零计划不再发送嵌套 params 对象', !('params' in c.params));
+
+	rt.resetCalls();
+	await controls.setTrafficResetSchedule('6_2', {});
+	c = rt.calls[rt.calls.length - 1];
+	assertEq('清零计划缺省值归一化（monthly/0 点/1 日）', JSON.stringify(c.params),
+		JSON.stringify({ config_section: '6_2', enabled: false, reset_type: 'monthly', hour: 0, day: 1 }));
+}
+
 /* ------------------------------------------------------------------ main */
 
 /* 保险丝：整套用例必须在 60 秒内跑完，否则按失败退出（避免 CI 挂死） */
@@ -1162,6 +1191,7 @@ testLegacyUciCommit().then(function() { return testBootstrap(rt); })
 	.then(testImeiReadback)
 	.then(testSmsSources)
 	.then(testSmsCountryCode)
+	.then(testUpstreamAlignment)
 	.then(function() { testNoSlowPathDeclared(rt); return testLiveView(rt, loadControls(rt)); })
 	.then(function() { return testViews(makeRuntime()); })
 	.then(function() { return testQosDisplay(makeRuntime(), loadControls(makeRuntime())); })

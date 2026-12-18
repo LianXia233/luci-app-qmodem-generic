@@ -92,7 +92,9 @@ return view.extend({
 			guard(controls.getUsageStats(section), _('流量统计'), { available: 0 }),
 			guard(controls.getCurrentBand(section), _('载波聚合状态'), { cells: [] }),
 			guard(controls.getInterfaceStatus(section), _('移动 IP'), {}),
-			guard(controls.getNetworkInfo(section), _('网络'), [])
+			guard(controls.getNetworkInfo(section), _('网络'), []),
+			guard(controls.getDailyStats(section), _('分天流量'), null, 8000),
+			guard(controls.getTrafficResetSchedule(section), _('流量清零计划'), null, 8000)
 			/* 邻区扫描（get_neighborcell）是无缓存的重度 AT 操作，会长时间
 			   占用 uhttpd 线程（-n 3），放进首屏加载会拖死整个 LuCI（连概览
 			   页都无法响应）。已移到首屏渲染后异步补充，见 render()。 */
@@ -124,6 +126,8 @@ return view.extend({
 					net: r[8],
 					netdev: netdev,
 					devStatus: devStatus,
+					daily: r[9],
+					resetSchedule: r[10],
 					allInfo: allInfo,
 					errors: errors
 				};
@@ -298,6 +302,10 @@ return view.extend({
 		data.total_tx_bytes = (stats.tx_bytes != null) ? Number(stats.tx_bytes) :
 			(res.usage && res.usage.total_tx_bytes != null ? Number(res.usage.total_tx_bytes) : null);
 
+		/* ---- 分天流量统计（qmodem_stats rpcd 只读 .stats 文件，不触碰 AT） ---- */
+		data.daily = (res.daily && typeof res.daily === 'object') ? res.daily : null;
+		data.resetSchedule = (res.resetSchedule && typeof res.resetSchedule === 'object') ? res.resetSchedule : null;
+
 		return data;
 	},
 
@@ -380,6 +388,130 @@ return view.extend({
 		if (/^[Bb][0-9]+$/.test(s))
 			return rat === 'LTE' ? 'LTE ' + s.toUpperCase() : 'NR n' + s.slice(1);
 		return s;
+	},
+
+	/* 分天流量（90 天滚动记录）+ 自动清零计划：数据来自 qmodem_stats rpcd，
+	   不触发任何 AT 采样，写入动作对齐 qmodem set_traffic_reset_schedule 平铺参数。 */
+	dailyStatsSection: function(data, view) {
+		var self = this;
+		var E = controls.element;
+		var daily = data.daily;
+		var sched = data.resetSchedule;
+		var available = !!(daily && daily.available != null && daily.available !== 0 && daily.available !== false && daily.available !== '0' && daily.available !== 'false');
+		var days = available && Array.isArray(daily.days) ? daily.days.slice(-7) : [];
+		var maxTotal = 0;
+		days.forEach(function(d) {
+			var v = Number(d.rx || 0) + Number(d.tx || 0);
+			if (isFinite(v) && v > maxTotal) maxTotal = v;
+		});
+		var bars = E('div', { 'style': 'display:flex;align-items:flex-end;gap:6px;height:46px;margin-top:8px;' },
+			days.length ? days.map(function(d) {
+				var total = Math.max(0, Number(d.rx || 0) + Number(d.tx || 0));
+				var pct = maxTotal > 0 ? Math.max(4, Math.round(total / maxTotal * 100)) : 4;
+				return E('div', { 'style': 'flex:1 1 0;display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0;',
+					'title': String(d.date || '') + ' ↓' + controls.formatBytes(Number(d.rx || 0)) + ' ↑' + controls.formatBytes(Number(d.tx || 0)) }, [
+					E('div', { 'style': 'width:100%;height:' + pct + '%;min-height:3px;border-radius:4px 4px 0 0;background:linear-gradient(180deg,var(--mt5700-cyan),rgba(14,165,233,0.35));' }),
+					E('span', { 'style': 'font-size:9px;color:var(--mt5700-text-muted);white-space:nowrap;' }, String(d.date || '').slice(5))
+				]);
+			}) : [ E('div', { 'style': 'font-size:11px;color:var(--mt5700-text-muted);font-weight:600;align-self:center;' },
+				available ? '近 7 天暂无分天记录（后台每 60s 采样）' : '分天统计尚未就绪（后台采样服务未生成记录）') ]);
+
+		var dailySummary = available ? [
+			E('div', { 'style': 'display:flex;gap:12px;flex-wrap:wrap;font-size:11px;color:var(--mt5700-text-secondary);font-weight:700;margin-top:10px;' }, [
+				E('span', {}, '今日 ↓' + controls.formatBytes(Number(daily.today_rx || 0)) + ' · ↑' + controls.formatBytes(Number(daily.today_tx || 0))),
+				E('span', {}, '记录累计 ↓' + controls.formatBytes(Number(daily.total_rx || 0)) + ' · ↑' + controls.formatBytes(Number(daily.total_tx || 0)))
+			]),
+			(Number(daily.swapped) === 1) ? E('div', { 'style': 'font-size:10px;color:var(--mt5700-text-muted);margin-top:3px;' }, '检测到驱动上下行方向相反，分天数据已自动交换') : null
+		] : null;
+
+		var schedEnabled = !!(sched && (sched.enabled === true || sched.enabled === 1 || sched.enabled === '1' || sched.enabled === 'true'));
+		var schedType = (sched && sched.reset_type === 'daily') ? 'daily' : 'monthly';
+		var schedHour = String(sched && sched.hour != null ? sched.hour : '0').padStart(2, '0');
+		var schedDay = sched && sched.day != null ? sched.day : '1';
+		var schedText = schedEnabled
+			? (schedType === 'daily' ? ('每日 ' + schedHour + ':00') : ('每月 ' + schedDay + ' 日 ' + schedHour + ':00')) + ' 自动清零本地分天记录'
+			: '未启用自动清零';
+
+		function openScheduleModal() {
+			var enabledBox = E('input', { 'type': 'checkbox', 'class': 'cbi-input-checkbox' });
+			enabledBox.checked = schedEnabled;
+			var typeSel = E('select', { 'class': 'cbi-input-select' }, [
+				E('option', { 'value': 'monthly' }, '每月'),
+				E('option', { 'value': 'daily' }, '每日')
+			]);
+			typeSel.value = schedType;
+			var hourSel = E('select', { 'class': 'cbi-input-select' });
+			for (var h = 0; h < 24; h++) hourSel.appendChild(E('option', { 'value': String(h) }, String(h).padStart(2, '0') + ':00'));
+			hourSel.value = String(parseInt(schedHour, 10) || 0);
+			var daySel = E('select', { 'class': 'cbi-input-select' });
+			for (var d = 1; d <= 31; d++) daySel.appendChild(E('option', { 'value': String(d) }, String(d)));
+			daySel.value = String(parseInt(schedDay, 10) || 1);
+			function syncDay() { daySel.disabled = !enabledBox.checked || typeSel.value === 'daily'; }
+			enabledBox.addEventListener('change', syncDay);
+			typeSel.addEventListener('change', syncDay);
+			syncDay();
+			var saveBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button-apply', 'click': function() {
+				if (saveBtn.disabled) return;
+				saveBtn.disabled = true;
+				controls.setTrafficResetSchedule(view.section, {
+					enabled: enabledBox.checked,
+					reset_type: typeSel.value,
+					hour: Number(hourSel.value),
+					day: Number(daySel.value)
+				}).then(function() {
+					ui.hideModal();
+					controls.notify(null, E('p', {}, '流量清零计划已保存。'), 'info');
+					controls.refreshPage(view.section);
+				}, function(err) {
+					controls.notify(null, E('p', {}, '保存清零计划失败：' + ((err && err.message) || String(err))), 'danger');
+					saveBtn.disabled = false;
+				});
+			} }, '保存');
+			ui.showModal('流量自动清零计划', [
+				E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;padding:8px 0;' }, [ E('label', {}, '启用自动清零'), enabledBox ]),
+				E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;padding:8px 0;' }, [ E('label', {}, '周期'), typeSel ]),
+				E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;padding:8px 0;' }, [ E('label', {}, '每月日期'), daySel ]),
+				E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;padding:8px 0;' }, [ E('label', {}, '执行时刻'), hourSel ]),
+				E('div', { 'class': 'right', 'style': 'margin-top:14px;' }, [
+					E('button', { 'type': 'button', 'class': 'btn', 'click': ui.hideModal }, '关闭'), ' ', saveBtn
+				])
+			]);
+		}
+
+		function confirmReset() {
+			ui.showModal('清零流量记录', [
+				E('p', {}, '将清空该模组的本地分天流量记录，并以当前模组累计计数重新建立基准（不会清零模组自身计数）。确定继续？'),
+				E('div', { 'class': 'right', 'style': 'margin-top:14px;' }, [
+					E('button', { 'type': 'button', 'class': 'btn', 'click': ui.hideModal }, '取消'), ' ',
+					E('button', { 'type': 'button', 'class': 'btn cbi-button-negative', 'click': function(ev) {
+						var btn = ev.currentTarget;
+						if (btn.disabled) return;
+						btn.disabled = true;
+						controls.statsReset(view.section).then(function() {
+							ui.hideModal();
+							controls.notify(null, E('p', {}, '本地分天流量记录已清零。'), 'info');
+							controls.refreshPage(view.section);
+						}, function(err) {
+							btn.disabled = false;
+							controls.notify(null, E('p', {}, '清零失败：' + ((err && err.message) || String(err))), 'danger');
+						});
+					} }, '确认清零')
+				])
+			]);
+		}
+
+		return E('div', { 'style': 'margin-top:12px;padding:12px 14px;border:1px solid var(--mt5700-border-subtle);border-radius:12px;background:var(--mt5700-subtle-bg);' }, [
+			E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;' }, [
+				E('div', { 'style': 'font-size:12px;font-weight:800;color:var(--mt5700-text);' }, '分天流量与自动清零（90 天滚动）'),
+				E('div', { 'style': 'display:flex;gap:6px;flex-wrap:wrap;' }, [
+					E('button', { 'type': 'button', 'class': 'btn cbi-button-action', 'style': 'padding:4px 10px;', 'click': openScheduleModal }, '清零计划'),
+					E('button', { 'type': 'button', 'class': 'btn cbi-button-negative', 'style': 'padding:4px 10px;', 'click': confirmReset }, '清零记录')
+				])
+			]),
+			E('div', { 'style': 'font-size:11px;color:var(--mt5700-text-muted);margin-top:6px;font-weight:700;' }, '自动清零：' + schedText),
+			dailySummary,
+			bars
+		]);
 	},
 
 	render: function(res) {
@@ -638,7 +770,7 @@ return view.extend({
 				   .mt-mascot-img 施加 width/height:100%!important（为「容器内
 				   填充图」设计），裸图会按固有尺寸渲染，把英雄栏撑到 300px+ */
 				E('div', { 'class': 'mt-mascot-avatar' }, [
-					E('img', { 'class': 'mt-mascot-img', 'src': '/luci-static/resources/qmodem-generic/mascot.png', 'alt': 'Mascot' })
+					E('img', { 'class': 'mt-mascot-img', 'src': '/luci-static/resources/qmodem-generic/mascot.webp', 'alt': 'Mascot' })
 				])
 			])
 		]);
@@ -780,6 +912,7 @@ return view.extend({
 				E('span', {}, '累计接收 ' + (data.total_rx_bytes != null && isFinite(data.total_rx_bytes) ? controls.formatBytes(data.total_rx_bytes) : '--')),
 				E('span', {}, '累计发送 ' + (data.total_tx_bytes != null && isFinite(data.total_tx_bytes) ? controls.formatBytes(data.total_tx_bytes) : '--'))
 			]),
+			this.dailyStatsSection(data, self),
 			E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;padding:12px 16px;background:var(--mt5700-subtle-bg);border-radius:14px;margin-top:14px;border:1px solid var(--mt5700-border-subtle);' }, [
 				E('div', {}, [
 					E('div', { 'style': 'font-size:11px;color:var(--mt5700-text-muted);font-weight:700;' }, '运营商签约限速 (AMBR)'),
@@ -953,12 +1086,17 @@ return view.extend({
 
 		if (!self.pollRegistered) {
 			self.pollRegistered = true;
+			self._pollBusy = self._pollBusy || { live: false, cell: false };
 
 			/* 每 1s：读取物理网卡内核计数（network.device statistics） */
 			poll.add(function() {
 				var live = self._live;
+				/* 标签页不可见时不轮询；上一次 RPC 未返回时不叠加请求（慢速 ubus 下单次最长 8s） */
+				if (document.hidden || self._pollBusy.live)
+					return;
 				if (!live || !live.root || !live.root.isConnected || !self._netdev)
 					return;
+				self._pollBusy.live = true;
 				controls.getDeviceStatus(self._netdev).then(function(st) {
 					live = self._live; /* 重渲染后 _live 已指向新 DOM，重新取 */
 					if (!live || !live.root || !live.root.isConnected)
@@ -987,14 +1125,19 @@ return view.extend({
 						}
 					}
 					self.lastCounters = { t: now, rx: rx, tx: tx };
-				}).catch(function() { /* 读不到计数时保持上次读数，不虚构 */ });
+				}).catch(function() { /* 读不到计数时保持上次读数，不虚构 */ }).then(function() {
+					self._pollBusy.live = false;
+				});
 			}.bind(this), 1);
 
 			/* 每 10s：采样 cell_info（rpcd 侧 10s 缓存，不击穿 AT 串口） */
 			poll.add(function() {
 				var live = self._live;
+				if (document.hidden || self._pollBusy.cell)
+					return;
 				if (!live || !live.root || !live.root.isConnected || !self.section)
 					return;
+				self._pollBusy.cell = true;
 				controls.getCellInfo(self.section).then(function(cell) {
 					live = self._live; /* 重渲染后重新取 */
 					if (!live || !live.root || !live.root.isConnected)
@@ -1032,7 +1175,9 @@ return view.extend({
 						tac: String(find(cell || [], 'TAC') || '').trim(),
 						cell_id: String(find(cell || [], 'Cell ID') || find(cell || [], 'cell_id') || '').trim()
 					});
-				}).catch(function() { /* 采样失败保留既有曲线 */ });
+				}).catch(function() { /* 采样失败保留既有曲线 */ }).then(function() {
+					self._pollBusy.cell = false;
+				});
 			}.bind(this), 10);
 		}
 

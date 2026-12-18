@@ -67,7 +67,7 @@ function svgNode(xmlString) {
 }
 
 return view.extend({
-	POLL_INTERVAL: 6000,
+	POLL_INTERVAL: 8000,
 
 	load: function() {
 		var self = this;

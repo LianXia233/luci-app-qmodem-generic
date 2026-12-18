@@ -233,6 +233,8 @@ var callSmsModemList = rpc.declare({ object: 'qmodem.sms', method: 'modem_list',
  * country_code 与 mode/poll_interval/forwarding/auto_delete 可在同一次调用中并存，
  * country_code 传空串即清除。不要拆成两次调用——设置弹窗保存时两路都会走。 */
 var callSmsConfigure = rpc.declare({ object: 'qmodem.sms', method: 'configure', params: ['modem_id', 'mode', 'poll_interval', 'forwarding', 'auto_delete', 'country_code'], expect: { }, nobatch: true, reject: true });
+/* 官方 setCountryCode 只下发 modem_id + country_code，不触碰 mode/轮询等字段（避免触发 apply_modem_settings） */
+var callSmsSetCountryCode = rpc.declare({ object: 'qmodem.sms', method: 'configure', params: ['modem_id', 'country_code'], expect: { }, nobatch: true, reject: true });
 var callSmsStorageGet = rpc.declare({ object: 'qmodem.sms', method: 'storage_get', params: ['modem_id'], expect: { }, nobatch: true, reject: true });
 var callSmsStorageSet = rpc.declare({ object: 'qmodem.sms', method: 'storage_set', params: ['modem_id', 'mem1', 'mem2', 'mem3'], expect: { }, nobatch: true, reject: true });
 
@@ -266,7 +268,7 @@ var callSetSimSlot = rpc.declare({ object: 'qmodem', method: 'set_sim_slot', par
 var callDoReboot = rpc.declare({ object: 'qmodem', method: 'do_reboot', params: ['config_section', 'params'], expect: { }, nobatch: true, reject: true });
 var callClearDialLog = rpc.declare({ object: 'qmodem', method: 'clear_dial_log', params: ['config_section'], expect: { }, nobatch: true, reject: true });
 var callClearStats = rpc.declare({ object: 'qmodem', method: 'clear_stats', params: ['config_section'], expect: { }, nobatch: true, reject: true });
-var callSetTrafficResetSchedule = rpc.declare({ object: 'qmodem', method: 'set_traffic_reset_schedule', params: ['config_section', 'params'], expect: { }, nobatch: true, reject: true });
+var callSetTrafficResetSchedule = rpc.declare({ object: 'qmodem', method: 'set_traffic_reset_schedule', params: ['config_section', 'enabled', 'reset_type', 'hour', 'day'], expect: { }, nobatch: true, reject: true });
 var callSetNeighborCell = rpc.declare({ object: 'qmodem', method: 'set_neighborcell', params: ['config_section', 'params'], expect: { }, nobatch: true, reject: true });
 var callSetSmsStorage = rpc.declare({ object: 'qmodem', method: 'set_sms_storage', params: ['config_section', 'storage'], expect: { }, nobatch: true, reject: true });
 var callModemDial = rpc.declare({ object: 'qmodem', method: 'modem_dial', params: ['config_section'], expect: { }, nobatch: true, reject: true });
@@ -489,6 +491,11 @@ function liveView(view, res, opts) {
 	}
 
 	var initialPaint = paint(res);
+	var lastSignature = null;
+	function dataSignature(data) {
+		try { return JSON.stringify(data); } catch (e) { return null; }
+	}
+	Promise.resolve(initialPaint).then(function() { lastSignature = dataSignature(res); });
 
 	if (res && res.section && opts.paint && opts.collect) {
 		if (view.poller && view.poller.stop) view.poller.stop();
@@ -504,6 +511,11 @@ function liveView(view, res, opts) {
 					errors: []
 				})).then(function(data) {
 					if (editing()) return data;   /* 用户正在输入，本轮不重绘 */
+					/* 数据完全一致时跳过整块 DOM 重建，减少路由器端浏览器/手机端的布局抖动 */
+					var sig = dataSignature(data);
+					if (sig != null && sig === lastSignature)
+						return data;
+					lastSignature = sig;
 					return paint(data).then(function() { return data; });
 				});
 			}
@@ -1156,6 +1168,16 @@ function configureSmsService(section, opts) {
 
 /* 短信存储：官方 storage_get 返回 AT+CPMS? 原始响应；storage_set 写入 ME/SM。
  * 与官方封装一致的响应解析，供 UI 展示占用并提交更改。 */
+/* 仅保存默认国家码：官方 setCountryCode 走 configure(modem_id, country_code)，不带其它字段 */
+function saveSmsCountryCode(section, code) {
+	return withTimeoutReject(callSmsSetCountryCode(section, String(code == null ? '' : code).trim()), 15000, _('保存默认国家代码超时'))
+		.then(function(result) {
+			result = smsServiceResult(result);
+			if (result.status === 'pending') return result;
+			return smsServiceAction(result);
+		});
+}
+
 function parseSmsStorage(result) {
 	var storage = { mem1: (result && result.configured) || 'SM', mem2: 'SM', mem3: 'SM',
 		ME: { used: 0, total: 0 }, SM: { used: 0, total: 0 }, raw: '' };
@@ -1334,8 +1356,24 @@ function clearDialLog(section) {
 function clearStats(section) {
 	return withTimeoutReject(callClearStats(section), 60000, _('Clearing counters timed out')).then(function(res) { return requireSuccess(res, _('清零流量计数')); });
 }
+/*
+ * 官方 set_traffic_reset_schedule 的 ubus 参数是平铺字段（不是嵌套 params）：
+ *   config_section / enabled(bool) / reset_type("daily"|"monthly") / hour(0-23) / day(1-31)
+ * rpcd 直接把整个 input 交给 traffic_reset_set_schedule，嵌套 params 会导致
+ * jsonfilter @.reset_type 取空并报 Invalid reset_type。
+ */
 function setTrafficResetSchedule(section, params) {
-	return withTimeoutReject(callSetTrafficResetSchedule(section, params), 60000, _('Saving schedule timed out')).then(function(res) { return requireSuccess(res, _('保存流量清零计划')); });
+	params = params || {};
+	var enabled = params.enabled === true || params.enabled === 1 || params.enabled === '1' || params.enabled === 'true';
+	var resetType = params.reset_type === 'daily' ? 'daily' : 'monthly';
+	var hour = Number(params.hour);
+	if (!isFinite(hour) || hour < 0 || hour > 23) hour = 0;
+	hour = Math.floor(hour);
+	var day = Number(params.day);
+	if (!isFinite(day) || day < 1 || day > 31) day = 1;
+	day = Math.floor(day);
+	return withTimeoutReject(callSetTrafficResetSchedule(section, enabled, resetType, hour, day), 60000, _('Saving schedule timed out'))
+		.then(function(res) { return requireSuccess(res, _('保存流量清零计划')); });
 }
 function setNeighborCell(section, params) {
 	return withTimeoutReject(callSetNeighborCell(section, params), 120000, _('Neighbour cell request timed out')).then(function(res) { return requireSuccess(res, _('锁小区')); });
@@ -1390,6 +1428,9 @@ function set5gLan(section, enabled) {
 	return withTimeoutReject(callSet5gLan(section, !!enabled), 60000, _('设置 5G LAN 超时')).then(function(res) {
 		if (res && res.supported === false)
 			throw new Error(String(res.error || _('当前模组不支持 5G LAN。')));
+		/* quectel set_5g_lan 失败时仍返回 supported=true，失败原因只在 error 字段 */
+		if (res && res.error)
+			throw new Error(String(res.error));
 		return res;
 	});
 }
@@ -2086,6 +2127,7 @@ return baseclass.extend({
 	getSmsSyncStatus: getSmsSyncStatus,
 	getSmsModemList: getSmsModemList,
 	configureSmsService: configureSmsService,
+	saveSmsCountryCode: saveSmsCountryCode,
 	getSmsStorageService: getSmsStorageService,
 	setSmsStorageService: setSmsStorageService,
 	parseSmsStorage: parseSmsStorage,
