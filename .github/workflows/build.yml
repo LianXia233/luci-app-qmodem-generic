@@ -104,6 +104,9 @@ jobs:
             release_upload: false
     env:
       PACKAGE_FORMAT: ${{ matrix.format }}
+      # Ubuntu 最新托管镜像的 install 非 GNU 版，23.05/24.10 SDK 的 prereq-build
+      # 检查会直接失败；FORCE=1 跳过主机依赖自检（依赖已在上一步 apt 安装）。
+      FORCE: '1'
       SDK_TAG: immortalwrt-${{ matrix.version }}-${{ matrix.format }}
       SDK_DIR: https://downloads.immortalwrt.org/releases/${{ matrix.version }}/targets/x86/64
 
