@@ -39,12 +39,25 @@ qm_init_dirs() {
 stats_cache_file() {
 	printf '/tmp/qmodem-stats-show-%s.json' "$1"
 }
+stats_signature() {
+	_sec="$1"
+	_src="$STATS_DIR/${_sec}.stats"
+	[ -f "$_src" ] || return 1
+	_sig=$(stat -c '%Y:%s:%i' "$_src" 2>/dev/null)
+	[ -n "$_sig" ] || return 1
+	# 采集器空闲不写 /etc 时仍会刷新 /tmp 新鲜度标记；标记变化时 updated_at 也需重算
+	_tsf="${QMODEM_STATS_TS_DIR:-/tmp}/qmodem-stats-${_sec}.ts"
+	if [ -f "$_tsf" ]; then
+		_tsig=$(stat -c '%Y:%s' "$_tsf" 2>/dev/null)
+		[ -n "$_tsig" ] && _sig="$_sig|$_tsig"
+	fi
+	printf '%s' "$_sig"
+}
 stats_show_cached() {
 	_sec="$1"
 	_cache=$(stats_cache_file "$_sec")
-	_src="$STATS_DIR/${_sec}.stats"
-	[ -f "$_src" ] && [ -f "$_cache" ] || return 1
-	_sig=$(stat -c '%Y:%s:%i' "$_src" 2>/dev/null)
+	[ -f "$_cache" ] || return 1
+	_sig=$(stats_signature "$_sec") || return 1
 	_csig=$(head -n 1 "$_cache" 2>/dev/null)
 	[ -n "$_sig" ] && [ "$_sig" = "$_csig" ] || return 1
 	_out=$(tail -n +2 "$_cache" 2>/dev/null)
@@ -53,9 +66,7 @@ stats_show_cached() {
 }
 stats_store_cache() {
 	_cache=$(stats_cache_file "$1")
-	_src="$STATS_DIR/${1}.stats"
-	_sig=$(stat -c '%Y:%s:%i' "$_src" 2>/dev/null)
-	[ -n "$_sig" ] || return 0
+	_sig=$(stats_signature "$1") || return 0
 	{ printf '%s\n' "$_sig"; printf '%s\n' "$2"; } > "$_cache.tmp.$$" 2>/dev/null && mv -f "$_cache.tmp.$$" "$_cache" 2>/dev/null || rm -f "$_cache.tmp.$$" 2>/dev/null
 }
 collector_show() {

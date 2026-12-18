@@ -398,6 +398,9 @@ return view.extend({
 		var daily = data.daily;
 		var sched = data.resetSchedule;
 		var available = !!(daily && daily.available != null && daily.available !== 0 && daily.available !== false && daily.available !== '0' && daily.available !== 'false');
+		var swap = available && Number(daily.swapped) === 1;
+		function rxOf(v) { return swap ? Number(v.tx || 0) : Number(v.rx || 0); }
+		function txOf(v) { return swap ? Number(v.rx || 0) : Number(v.tx || 0); }
 		var days = available && Array.isArray(daily.days) ? daily.days.slice(-7) : [];
 		var maxTotal = 0;
 		days.forEach(function(d) {
@@ -409,7 +412,7 @@ return view.extend({
 				var total = Math.max(0, Number(d.rx || 0) + Number(d.tx || 0));
 				var pct = maxTotal > 0 ? Math.max(4, Math.round(total / maxTotal * 100)) : 4;
 				return E('div', { 'style': 'flex:1 1 0;display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0;',
-					'title': String(d.date || '') + ' ↓' + controls.formatBytes(Number(d.rx || 0)) + ' ↑' + controls.formatBytes(Number(d.tx || 0)) }, [
+					'title': String(d.date || '') + ' ↓' + controls.formatBytes(rxOf(d)) + ' ↑' + controls.formatBytes(txOf(d)) }, [
 					E('div', { 'style': 'width:100%;height:' + pct + '%;min-height:3px;border-radius:4px 4px 0 0;background:linear-gradient(180deg,var(--mt5700-cyan),rgba(14,165,233,0.35));' }),
 					E('span', { 'style': 'font-size:9px;color:var(--mt5700-text-muted);white-space:nowrap;' }, String(d.date || '').slice(5))
 				]);
@@ -418,8 +421,8 @@ return view.extend({
 
 		var dailySummary = available ? [
 			E('div', { 'style': 'display:flex;gap:12px;flex-wrap:wrap;font-size:11px;color:var(--mt5700-text-secondary);font-weight:700;margin-top:10px;' }, [
-				E('span', {}, '今日 ↓' + controls.formatBytes(Number(daily.today_rx || 0)) + ' · ↑' + controls.formatBytes(Number(daily.today_tx || 0))),
-				E('span', {}, '记录累计 ↓' + controls.formatBytes(Number(daily.total_rx || 0)) + ' · ↑' + controls.formatBytes(Number(daily.total_tx || 0)))
+				E('span', {}, '今日 ↓' + controls.formatBytes(rxOf({ rx: daily.today_rx, tx: daily.today_tx })) + ' · ↑' + controls.formatBytes(txOf({ rx: daily.today_rx, tx: daily.today_tx }))),
+				E('span', {}, '记录累计 ↓' + controls.formatBytes(rxOf({ rx: daily.total_rx, tx: daily.total_tx })) + ' · ↑' + controls.formatBytes(txOf({ rx: daily.total_rx, tx: daily.total_tx })))
 			]),
 			(Number(daily.swapped) === 1) ? E('div', { 'style': 'font-size:10px;color:var(--mt5700-text-muted);margin-top:3px;' }, '检测到驱动上下行方向相反，分天数据已自动交换') : null
 		] : null;

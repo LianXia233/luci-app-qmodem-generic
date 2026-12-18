@@ -3,6 +3,22 @@
 本文件记录 `luci-app-qmodem-generic` 的版本变更。版本号格式为
 `v<PKG_VERSION>-<PKG_RELEASE>-build<运行号>`，与 GitHub Actions 自动发布的 Release 对应。
 
+## [3.0.0-8] - 2026-12-18
+
+- 对齐接入 FUjr/QModem（HEAD `cf4185d`）接口：
+  - 修复 `set_traffic_reset_schedule` 载荷形态错误：上游 ubus 参数是平铺的 `config_section / enabled / reset_type / hour / day`，此前发送嵌套 `params` 对象会被 rpcd 的 `jsonfilter @.reset_type` 判为非法输入；现在前端按上游 schema 校验归一化后平铺下发，并新增自动化用例覆盖。
+  - 补全短信设置弹窗：此前保存按钮调用了不存在的 `controls.saveSmsCountryCode` 直接抛错，且模式/轮询/自动删除/转发/国家码/存储位置均未回显；现完整对接 `qmodem.sms` 的 `status / config_get / configure / sync_status / sync / storage_get / storage_set`，新增 `saveSmsCountryCode` 仅下发 `modem_id + country_code` 避免误触发模组侧 apply，并处理 `pending` / `pending_use_ubus` / `ready_degraded` 返回。
+  - `set_5g_lan` 补充识别上游 `supported=true` 但携带 `error` 的失败返回。
+  - 总览页接入 `qmodem_stats` 的 `daily_stats / stats_reset` 与 `qmodem` 的 `get_traffic_reset_schedule / set_traffic_reset_schedule`：展示近 7 天分天柱状图、今日/累计流量、自动清零计划，并可手动清零；与 README 既有描述一致。
+- 修复（P0·模组支持库）：`qmodem-modem-support` 的 jq 变量名 `$def` 与 jq 保留字冲突（jq 1.6 直接语法报错），导致支持库批量注入在 23.05 等老版本 jq 上整批回滚；重命名为 `$definition`。后端冒烟测试恢复 69/69 通过。
+- 性能与可靠性：
+  - 统计采集器空闲写盘合并：无流量增量且非跨日时不再每分钟重写 `/etc` 统计文件，默认每 300 秒强制刷盘一次，`/tmp` 标记维持 `updated_at` 新鲜度；`save_stats` 改为单遍写入。
+  - `qmodem_stats` rpcd 新增按 `.stats` 文件签名（mtime/size/inode）缓存 `show` 结果，`stats_reset` 后自动失效。
+  - `qmodem_support`：`sync` 后用一次 `refresh_support_cache` 回写全部模组缓存，去掉 N+1 次 `run_sync --status`；`cache_data` 优先使用 `jsonfilter` 提取，避免内容包含 `"data":` 时截取错位。
+  - 前端轮询收敛：网络页移除每 8 秒一次的 `get_neighborcell` 重度 AT 扫描（改为按钮触发 + 45 秒快照），轮询间隔调整为 12 秒；连接页 6→8 秒、系统页 8→12 秒；总览页 1s/10s 轮询增加隐藏标签页跳过与在途请求保护；`liveView` 数据未变化时跳过整块 DOM 重建。
+- 资源与仓库清理：`mascot.png` / `avatar-*.png` 转 WebP（约 247 KB → 42 KB），README 实机截图转 WebP（1.15 MB → 131 KB）；移除过时的根目录 `qmodem-ui-preview.html`。
+- CI / 文档：`lint` 任务接入后端冒烟测试并补充 23.05.7 兼容性构建（仅编译不发布）；`node-version` 升至 24；修正 README 统计文件路径与清零/分天统计说明，版本号 `3.0.0-8`。
+
 ## [未发布] - 2026-11-12
 
 - 变更（CI）：`.github/workflows/build.yml` 共 8 处 `uses:` 升级 ——

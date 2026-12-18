@@ -4,7 +4,7 @@
 
 **QModem 通用美化版 LuCI WebUI · 现代化、全模组解耦的蜂窝网络控制中心**
 
-[![Version](https://img.shields.io/badge/Version-v3.0.0--r7-blue?style=flat-square&logo=git&logoColor=white)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v3.0.0--r8-blue?style=flat-square&logo=git&logoColor=white)](CHANGELOG.md)
 [![Build APK and IPK](https://img.shields.io/github/actions/workflow/status/LianXia233/luci-app-qmodem-generic/build.yml?branch=main&label=Build%20APK%20%26%20IPK&style=flat-square&logo=githubactions&logoColor=white)](https://github.com/LianXia233/luci-app-qmodem-generic/actions/workflows/build.yml)
 [![OpenWrt](https://img.shields.io/badge/OpenWrt-23.05%20%7C%2024.10%20%7C%2025.x-00C49F?style=flat-square&logo=openwrt&logoColor=white)](https://openwrt.org/)
 [![Target Arch](https://img.shields.io/badge/Arch-all%20(Generic)-8b5cf6?style=flat-square)](#-运行环境与依赖)
@@ -39,7 +39,7 @@
 - **双阶段秒开渲染**：首屏优先挂载骨架并立即可视，背景异步并发加载射频、链路与小区数据，页面切换零卡顿；
 - **自适应动态字段**：未上报或不可测字段自动降级显示为「`--`」，不伪造平滑曲线；
 - **智能 AT 终端**：常用调试指令按语义折叠分组，高危写入操作带醒目标识，支持键盘 Enter 发送、历史记录回溯与响应状态高亮；
-- **现代会话式短信**：自动侦测数据库模式与模组存储，支持长短信智能重组，移动端输入框常驻贴底，视口全贴合。
+- **现代会话式短信**：自动侦测数据库模式与模组存储，支持长短信智能重组，移动端输入框常驻贴底，视口全贴合；设置弹窗完整对接 `qmodem.sms` 的接收模式、轮询间隔、自动删除、转发、国家码、CPMS 存储位置与手动同步。
 
 ---
 
@@ -50,7 +50,7 @@
 | 🔌 **直连官方 ubus 接口** | 彻底抛弃私有中间件与任务队列，数据流与控制动作 100% 直连 `qmodem`、`qmodem.sms`、`qmodem.uplink`，享受官方 rpcd 10 秒内存缓存机制，杜绝击穿 AT 串口。 |
 | 🌐 **全模组通用与动态降级** | 不绑定特定硬件，广和通（FM350/FM160）、移远（RG520N/RG500Q/RM500Q）、鼎桥（MT5700）等均可即插即用；多模组设备顶部自动激活模组切换器，选择本地持久化。 |
 | 📊 **物理网卡 1s 真实速率** | 直读 Linux 内核网络设备计数器增量（`netifd` / `sysfs`），每秒高精计算物理吞吐，搭配 10 秒实时遥测走势图与真实物理小区邻区表。 |
-| 💾 **90 天分天流量持久化** | 自带轻量 procd 后台采样服务（开机自启，每 60 秒一次），落盘于 overlay 分区，重启不丢记录；基于中国时区（UTC+8）自动切日，具备上下行方向智能识别与自纠偏。 |
+| 💾 **90 天分天流量持久化** | 自带轻量 procd 后台采样服务（开机自启，每 60 秒采样），空闲无流量增量时合并写盘（默认 5 分钟一次）降低闪存磨损，重启不丢记录；总览页展示分天柱状图、今日/累计流量，并支持设置自动清零计划与手动清零。基于中国时区（UTC+8）自动切日，具备上下行方向智能识别与自纠偏。 |
 | 💉 **模组支持库智能注入** | 自动向 QModem 注入未收录的模组定义（如移远 RG520N-CN、RG502Q-EA、RG650E-EU、RG650V-EU 等），开机与安装幂等合并，具备备份回滚与 JSON 格式安全校验。 |
 | 🎨 **QM UI v2 现代自适应设计** | 颜色全令牌化（`--qm-*`），自动探测 LuCI 主题明暗并注入 `qm-dark`；移动端全宽 Modal Bottom Sheet、拖拽把手与触控优化，完美兼容 Argon、Design 等主流主题。 |
 
@@ -127,7 +127,7 @@ opkg install \
   [物理网卡计数器] ──> [/usr/bin/qmodem-stats-collect] (每 60 秒轮询)
                                  │
                                  ▼
-                     [/etc/qmodem-stats/YYYY-MM-DD.json] (持久化 90 天)
+              [/etc/qmodem-stats/<config_section>.stats] (持久化 90 天)
                                  │
                                  ▼
                      [rpcd: qmodem_stats] ──> [WebUI 渲染展示]
@@ -135,7 +135,9 @@ opkg install \
 
 - **全模组通用采集**：优先调用 QModem `get_stats`，未实现时自动平滑回退至 Linux 内核 netdev 物理网卡计数器；
 - **时区与日期切分**：按中国标准时区（UTC+8）由 `epoch + 28800` 运算切日，不受系统复杂夏令时影响；
-- **上下行方向反转自愈**：累计流量超过 50MB 且检测到 `tx > rx` 异常时，前端自动智能交换上下行展示；
+- **上下行方向反转自愈**：累计流量超过 50MB 且检测到 `tx > rx` 异常时，采集器记录 `swapped` 标记，总览页自动交换上下行展示；
+- **低写盘与低开销读取**：空闲时 `/etc` 统计文件按 `SAVE_INTERVAL`（默认 300 秒）合并落盘，新鲜度标记写 `/tmp`；`qmodem_stats` rpcd 按 `.stats` 文件签名缓存 show 结果，前端轮询不再重复解析；
+- **自动清零计划**：总览页可配置按月/按日自动清零本地分天记录（`qmodem set_traffic_reset_schedule` 平铺参数），并支持手动清零重建基准；
 - **重拨与回绕处理**：接口重连或计数器溢出回绕时，自动重置基线重新累加，绝不产生异常天文数字。
 
 ---
