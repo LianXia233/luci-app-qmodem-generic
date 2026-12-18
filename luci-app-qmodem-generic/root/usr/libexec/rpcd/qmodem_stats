@@ -16,6 +16,7 @@
 #   stats_reset   清零本地分天记录并重建基准（同步，带硬超时）
 
 COLLECT_BIN="${QMODEM_STATS_COLLECT:-/usr/bin/qmodem-stats-collect}"
+STATS_DIR="${QMODEM_STATS_DIR:-/etc/qmodem-stats}"
 STALE_AFTER="${QMODEM_STATS_STALE:-150}"
 RESET_TIMEOUT="${QMODEM_STATS_RESET_TIMEOUT:-15}"
 
@@ -30,6 +31,42 @@ qm_now() {
 
 qm_init_dirs() {
 	mkdir -p /etc/qmodem-stats 2>/dev/null || true
+}
+
+# 读取采集器 show 输出：.stats 文件未变化时直接复用 /tmp 缓存结果，
+# 避免前端每次轮询都重新启动 shell + 多轮 awk 解析整份统计文件。
+# 返回非零表示缓存不可用，需要调用方重新执行 show。
+stats_cache_file() {
+	printf '/tmp/qmodem-stats-show-%s.json' "$1"
+}
+stats_show_cached() {
+	_sec="$1"
+	_cache=$(stats_cache_file "$_sec")
+	_src="$STATS_DIR/${_sec}.stats"
+	[ -f "$_src" ] && [ -f "$_cache" ] || return 1
+	_sig=$(stat -c '%Y:%s:%i' "$_src" 2>/dev/null)
+	_csig=$(head -n 1 "$_cache" 2>/dev/null)
+	[ -n "$_sig" ] && [ "$_sig" = "$_csig" ] || return 1
+	_out=$(tail -n +2 "$_cache" 2>/dev/null)
+	case "$_out" in \{*) printf '%s\n' "$_out"; return 0 ;; esac
+	return 1
+}
+stats_store_cache() {
+	_cache=$(stats_cache_file "$1")
+	_src="$STATS_DIR/${1}.stats"
+	_sig=$(stat -c '%Y:%s:%i' "$_src" 2>/dev/null)
+	[ -n "$_sig" ] || return 0
+	{ printf '%s\n' "$_sig"; printf '%s\n' "$2"; } > "$_cache.tmp.$$" 2>/dev/null && mv -f "$_cache.tmp.$$" "$_cache" 2>/dev/null || rm -f "$_cache.tmp.$$" 2>/dev/null
+}
+collector_show() {
+	_sec="$1"
+	if stats_show_cached "$_sec"; then return 0; fi
+	[ -f "$COLLECT_BIN" ] || return 1
+	_out=$(sh "$COLLECT_BIN" show "$_sec" 2>/dev/null)
+	case "$_out" in
+		\{*) stats_store_cache "$_sec" "$_out"; printf '%s\n' "$_out"; return 0 ;;
+	esac
+	return 1
 }
 
 # 数据偏旧时在后台补采一次（fire-and-forget，不影响本 RPC 返回）
@@ -69,17 +106,12 @@ case "$1" in
 		case "$2" in
 			daily_stats)
 				# 只读 .stats 文件（show 不采样、不碰 modem）；偏旧时后台补采
-				if [ -f "$COLLECT_BIN" ]; then
-					_out=$(sh "$COLLECT_BIN" show "$config_section" 2>/dev/null)
-					case "$_out" in
-						\{*)
-							_updated=$(printf '%s' "$_out" | jsonfilter -e '@.updated_at' 2>/dev/null)
-							case "$_updated" in ''|*[!0-9]*) _updated=0 ;; esac
-							[ $(( $(qm_now) - _updated )) -gt "$STALE_AFTER" ] && queue_collect "$config_section"
-							printf '%s\n' "$_out"
-							exit 0
-							;;
-					esac
+				if _out=$(collector_show "$config_section"); then
+					_updated=$(printf '%s' "$_out" | jsonfilter -e '@.updated_at' 2>/dev/null)
+					case "$_updated" in ''|*[!0-9]*) _updated=0 ;; esac
+					[ $(( $(qm_now) - _updated )) -gt "$STALE_AFTER" ] && queue_collect "$config_section"
+					printf '%s\n' "$_out"
+					exit 0
 				fi
 
 				# 什么都没有：立即返回空统计 + 后台补采
@@ -89,23 +121,10 @@ case "$1" in
 				;;
 
 			stats_history)
-				# 语义不变：只读已存储的统计，从不采样
-				if [ -f "$COLLECT_BIN" ]; then
-					_out=$(sh "$COLLECT_BIN" show "$config_section" 2>/dev/null)
-					# 只转发结构完整的 JSON：采集器异常中断时 stdout 可能是
-					# 半截对象，以 { 开头并不代表能解析
-					case "$_out" in
-						\{*)
-							if printf '%s' "$_out" | jsonfilter -e '@.config_section' >/dev/null 2>&1; then
-								printf '%s\n' "$_out"
-							else
-								printf '{"config_section":%s,"available":0,"days":[]}\n' "$(j_str "$config_section")"
-							fi
-							;;
-						*)
-							printf '{"config_section":%s,"available":0,"days":[]}\n' "$(j_str "$config_section")"
-							;;
-					esac
+				# 语义不变：只读已存储的统计，从不采样；只转发结构完整的 JSON
+				if _out=$(collector_show "$config_section") && \
+					printf '%s' "$_out" | jsonfilter -e '@.config_section' >/dev/null 2>&1; then
+					printf '%s\n' "$_out"
 				else
 					printf '{"config_section":%s,"available":0,"days":[]}\n' "$(j_str "$config_section")"
 				fi
@@ -116,6 +135,7 @@ case "$1" in
 				# 采集器内部对 ubus 有 8 秒硬超时，这里再兜一层 timeout。
 				if [ -f "$COLLECT_BIN" ]; then
 					_out=$(timeout "$RESET_TIMEOUT" sh "$COLLECT_BIN" reset "$config_section" 2>/dev/null)
+					rm -f "$(stats_cache_file "$config_section")" 2>/dev/null || true
 					case "$_out" in
 						\{*) printf '%s\n' "$_out" ;;
 						*)   printf '{"config_section":%s,"result":0,"success":false,"error":"stats reset timed out"}\n' "$(j_str "$config_section")" ;;

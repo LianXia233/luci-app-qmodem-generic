@@ -31,6 +31,10 @@ SWAP_MIN_BYTES=$((50 * 1024 * 1024))
 # 单次 modem 查询的硬超时（秒）。采样会调用 ubus qmodem get_stats，
 # 那是一次真正的 modem/AT 查询 —— 绝不允许无限等待，否则后台循环会被拖死。
 STATS_UBUS_TIMEOUT="${QMODEM_STATS_UBUS_TIMEOUT:-8}"
+# 空闲时 .stats 落盘合并周期（秒）：无流量增量时不再每分钟重写 overlay 分区，
+# 只刷新 /tmp 新鲜度标记；跨日或计数变化仍立即落盘。
+SAVE_INTERVAL="${QMODEM_STATS_SAVE_INTERVAL:-300}"
+TS_DIR="${QMODEM_STATS_TS_DIR:-/tmp}"
 
 # 带硬超时的 ubus 封装（本组件自包含，不依赖任何插件私有库）：
 # timeout 命令保证 modem 失联时采样调用也会按时失败，绝不无限等待。
@@ -102,6 +106,10 @@ cn_span_days() {
 }
 
 
+stats_ts_file() {
+	printf '%s/qmodem-stats-%s.ts' "$TS_DIR" "$1"
+}
+
 # 日期键（2026-08-26）→ 合法 shell 变量名前缀（连字符替换为下划线）
 day_var() {
 	printf 'd_%s' "$(printf '%s' "$1" | tr '-' '_')"
@@ -147,7 +155,7 @@ load_stats() {
 save_stats() {
 	now="$2"
 	tmp="${1}.tmp.$$"
-	tmp2="${1}.tmp2.$$"
+	cutoff=$(cn_day_of "$((now - KEEP_DAYS * 86400))")
 	{
 		echo "last_ts=$now"
 		echo "last_rx=$last_rx"
@@ -156,29 +164,15 @@ save_stats() {
 		echo "total_tx=$total_tx"
 		echo "swapped=$swapped"
 		for d in $day; do
+			[ "$d" \< "$cutoff" ] && continue
 			vp="$(day_var "$d")"
-			eval "v=\"\${${vp}_rx}\""; is_num "$v" && echo "day_${d}=$v"
-			eval "v=\"\${${vp}_tx}\""; is_num "$v" && echo "dayx_${d}=$v"
+			eval "v=\"\${${vp}_rx}\""
+			is_num "$v" && echo "day_${d}=$v"
+			eval "v=\"\${${vp}_tx}\""
+			is_num "$v" && echo "dayx_${d}=$v"
 		done
-	} > "$tmp"
-	cutoff=$(cn_day_of "$((now - KEEP_DAYS * 86400))")
-	{
-		grep -Ev '^day' "$tmp"
-		while IFS='=' read -r key val; do
-			case "$key" in
-				day_*)
-					d=${key#day_}
-					[ ! "$d" \< "$cutoff" ] && echo "${key}=${val}"
-					;;
-				dayx_*)
-					d=${key#dayx_}
-					[ ! "$d" \< "$cutoff" ] && echo "${key}=${val}"
-					;;
-			esac
-		done < "$tmp"
-	} > "$tmp2"
-	mv "$tmp2" "$1"
-	rm -f "$tmp"
+	} > "$tmp" && mv -f "$tmp" "$1"
+	rm -f "$tmp" 2>/dev/null || true
 }
 
 add_delta() {
@@ -325,6 +319,8 @@ do_run() {
 		is_num "$cur_rx" || cur_rx=$last_rx
 		is_num "$cur_tx" || cur_tx=$last_tx
 		today=$(cn_day_of "$now")
+		last_day=''
+		dr=0; dt=0
 
 		if [ "$last_ts" -gt 0 ]; then
 			last_day=$(cn_day_of "$last_ts")
@@ -349,20 +345,23 @@ do_run() {
 				done
 				add_delta "$today" $((dr - _pr * (n - 1))) $((dt - _pt * (n - 1)))
 			fi
-		else
-			: # 首次采样：只记基准点，不计增量
 		fi
 
-		last_ts=$now
-		last_rx=$cur_rx
-		last_tx=$cur_tx
-
-		# 方向自动识别：累计流量足够大且 tx > rx，视为该驱动上下行相反
-		if [ "$total_rx" -gt "$SWAP_MIN_BYTES" ] && [ "$total_tx" -gt "$total_rx" ]; then
-			swapped=1
+		# 落盘合并：首次、跨日、有流量增量或到达 SAVE_INTERVAL 才重写持久分区；
+		# 空闲时只更新 /tmp 里的新鲜度标记，避免每分钟一次闪存写入。
+		if [ "$last_ts" -le 0 ] || [ "$today" != "$last_day" ] || \
+			[ "$dr" -ne 0 ] || [ "$dt" -ne 0 ] || [ $((now - last_ts)) -ge "$SAVE_INTERVAL" ]; then
+			last_ts=$now
+			last_rx=$cur_rx
+			last_tx=$cur_tx
+			# 方向自动识别：累计流量足够大且 tx > rx，视为该驱动上下行相反
+			if [ "$total_rx" -gt "$SWAP_MIN_BYTES" ] && [ "$total_tx" -gt "$total_rx" ]; then
+				swapped=1
+			fi
+			save_stats "$FILE" "$now"
 		fi
-
-		save_stats "$FILE" "$now"
+		mkdir -p "$TS_DIR" 2>/dev/null || true
+		printf '%s\n' "$now" > "$(stats_ts_file "$config_section")" 2>/dev/null || true
 	fi
 
 	release_lock
@@ -375,10 +374,16 @@ do_show() {
 	[ -f "$FILE" ] && load_stats "$FILE"
 	now=$(date +%s)
 	today=$(cn_day_of "$now")
+	updated_at=$last_ts
+	# tmpfs 新鲜度标记：空闲未落盘期间采样仍在正常推进，updated_at 不应显示为过期
+	if [ -f "$(stats_ts_file "$config_section")" ]; then
+		_mark_ts=$(cat "$(stats_ts_file "$config_section")" 2>/dev/null)
+		is_num "$_mark_ts" && [ "$_mark_ts" -gt "$updated_at" ] && updated_at=$_mark_ts
+	fi
 
 	json_init
 	json_add_string config_section "$config_section"
-	json_add_int updated_at "$last_ts"
+	json_add_int updated_at "$updated_at"
 	json_add_boolean available 1
 	vp="$(day_var "$today")"
 	eval "t_rx=\"\${${vp}_rx:-0}\""
@@ -448,6 +453,8 @@ do_reset() {
 		echo "swapped=0"
 	} > "$FILE.tmp.$$"
 	mv "$FILE.tmp.$$" "$FILE"
+	mkdir -p "$TS_DIR" 2>/dev/null || true
+	printf '%s\n' "$now" > "$(stats_ts_file "$config_section")" 2>/dev/null || true
 	release_lock
 
 	json_init

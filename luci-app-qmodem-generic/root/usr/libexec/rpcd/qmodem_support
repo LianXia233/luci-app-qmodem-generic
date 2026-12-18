@@ -92,6 +92,11 @@ read_support_cache() {
 }
 
 cache_data() {
+	# 首选 jsonfilter 提取，避免数据内容里出现 "data": 字样时前缀截取错位
+	_d=$(printf '%s' "$1" | jsonfilter -e '@.data' 2>/dev/null)
+	case "$_d" in
+		\{*|\[*) printf '%s' "$_d"; return 0 ;;
+	esac
 	case "$1" in *'"data":'*) ;; *) return 1 ;; esac
 	printf '%s' "${1##*\"data\":}" | sed 's/}$//'
 }
@@ -174,13 +179,8 @@ case "$1" in
 				case "$_out" in
 					\{*)
 						printf '%s\n' "$_out"
-						# 同步后立即刷新缓存，页面下一次轮询即可看到新状态
-						for _d in "$QMODEM_CACHE_DIR"/*/; do
-							[ -d "$_d" ] || continue
-							case "$_d" in */locks/) continue ;; esac
-							_s=$(run_sync --status)
-							case "$_s" in \{*) qm_envelope ready "$_s" '' "$SUPPORT_TTL" | qm_atomic_write "${_d}support.json" ;; esac
-						done
+						# 同步后立即刷新缓存（一次查询回写全部模组缓存，避免 N 个模组重复跑状态查询）
+						refresh_support_cache >/dev/null 2>&1 || true
 						;;
 					*) unavailable "同步失败或无输出" ;;
 				esac
