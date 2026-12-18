@@ -32,7 +32,7 @@
 ## 📸 界面预览
 
 <div align="center">
-  <img src="docs/screenshots/status-overview.png" alt="总览页预览" width="880" style="max-width: 100%; border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,0.15);" />
+  <img src="docs/screenshots/status-overview.webp" alt="总览页预览" width="880" style="max-width: 100%; border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,0.15);" />
   <p><sub>图 1：总览页看板（实机真数渲染：1s 物理网卡实时速率、真实邻区与遥测曲线，敏感字段已由使用者脱敏）</sub></p>
 </div>
 

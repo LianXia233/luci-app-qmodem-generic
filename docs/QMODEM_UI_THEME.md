@@ -142,9 +142,6 @@ presentation attribute。CSS 用属性选择器按颜色值覆盖（presentation
 
 **验证**：
 
-- `docs` 同级提供预览页 `qmodem-ui-preview.html`（仓库根目录，非安装包内容）：
-  在 iframe 内**真实执行 theme.js**，可切换 5 种主题 × 3 种视口，并可开关
-  「叠加旧视图内联样式」以验证兼容层。
 - 单元测试：`sh tests/run-frontend-tests.sh`（108 项，含 theme 模块注入）。
 - 语法校验：`node --check` 覆盖 `theme.js` + `controls.js` + 8 个视图。
 
