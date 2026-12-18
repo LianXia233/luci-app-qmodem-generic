@@ -147,10 +147,10 @@ inject_models() {
 	jq --indent 4 --slurpfile src "$1" --argjson pairs "$2" '
 		reduce $pairs[] as $p (.;
 			((.modem_support // {})[$p.g][$p.m]) as $old
-			| ($src[0].modem_support[$p.g][$p.m]) as $def
-			| if ($def | type) == "object" then
+			| ($src[0].modem_support[$p.g][$p.m]) as $definition
+			| if ($definition | type) == "object" then
 				.modem_support = ((.modem_support // {})
-					| .[$p.g] = ( ( { ($p.m): $def } )
+					| .[$p.g] = ( ( { ($p.m): $definition } )
 						+ ( ((.[$p.g] // {}) | if $old == null then . else del(.[$p.m]) end) ) ))
 			  else . end)
 	' "$TARGET" > "$TMP" 2>/dev/null

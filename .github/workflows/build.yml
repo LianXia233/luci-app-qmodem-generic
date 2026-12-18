@@ -39,7 +39,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: JS syntax check
         run: |
@@ -64,6 +64,9 @@ jobs:
 
       - name: Frontend compatibility checks
         run: node "$PKG_DIR/tests/run-frontend-tests.js"
+
+      - name: Backend smoke tests
+        run: sh "$PKG_DIR/tests/run-backend-tests.sh"
 
       - name: PO sanity check
         run: |
@@ -95,6 +98,10 @@ jobs:
             version: '25.12.1'
           - format: ipk
             version: '24.10.4'
+          # 老版本 jq 1.6 / 旧 LuCI 兼容性构建校验（仅编译，不参与发布上传）
+          - format: ipk
+            version: '23.05.7'
+            release_upload: false
     env:
       PACKAGE_FORMAT: ${{ matrix.format }}
       SDK_TAG: immortalwrt-${{ matrix.version }}-${{ matrix.format }}
@@ -198,6 +205,7 @@ jobs:
           fi
 
       - name: Build offline iStore installer
+        if: matrix.release_upload != false
         run: |
           set -euo pipefail
           main_pkg=$(find output -maxdepth 1 -name "${PKG_DIR}*.${PACKAGE_FORMAT}" -print -quit)
@@ -205,6 +213,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         id: packages
+        if: matrix.release_upload != false
         with:
           name: qmodem-generic-${{ matrix.format }}
           path: |
@@ -215,6 +224,7 @@ jobs:
           retention-days: 30
 
       - name: Show package download
+        if: matrix.release_upload != false
         env:
           ARTIFACT_URL: ${{ steps.packages.outputs.artifact-url }}
         run: |
